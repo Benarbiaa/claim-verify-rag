@@ -11,8 +11,9 @@ For each atomic claim (the output of step C):
        with a justification and its sources.
 
 The Verifier receives its Retriever and its Judge (see the Interfaces
-section); the current implementation loops with LangGraph: retrieve -> judge
--> next claim, until there are none left.
+section); the current implementation runs a LangGraph graph per claim:
+retrieve -> judge, and, when the verdict is "unverifiable" and a wider
+retry_retriever is configured, one more retrieve -> judge with it.
 
 Usage:
     # 1) Split an answer into claims (step C) and save them as JSON:
@@ -191,57 +192,65 @@ class Verifier(Protocol):
         ...
 
 
-class VerifierState(TypedDict):
-    claims: list[Claim]
-    current_index: int
-    passages: list[Passage]      # passages of the current claim
-    verdicts: list[Verdict]
-
-
-def should_continue(state: VerifierState) -> str:
-    return "retrieve" if state["current_index"] < len(state["claims"]) else "end"
+class ClaimState(TypedDict):
+    """The graph's state: ONE claim (the graph runs once per claim)."""
+    claim: Claim
+    attempt: int                 # 1 = first search, 2 = the retry with the wider retriever
+    passages: list[Passage]      # passages of the current attempt
+    verdict: Verdict | None      # verdict of the current attempt
 
 
 class LangGraphVerifier:
-    """Implementation: a LangGraph loop retrieve -> judge over the claims."""
+    """Implementation: a LangGraph graph per claim, retrieve -> judge, with one
+    retry (widen -> retrieve -> judge) when the verdict is "unverifiable" and a
+    retry_retriever is given.
 
-    def __init__(self, retriever: Retriever, judge: Judge):
+        retrieve -> judge -> unverifiable and not retried yet? -- yes --> widen -> retrieve
+                                                                -- no ---> END
+
+    The retry targets wrong "unverifiable" verdicts caused by retrieval (the
+    proof was in the corpus but not among the passages). The other verdicts
+    are a conclusion about passages the judge did read: they are kept."""
+
+    def __init__(self, retriever: Retriever, judge: Judge,
+                 retry_retriever: Retriever | None = None):
         self.retriever = retriever
         self.judge = judge
+        self.retry_retriever = retry_retriever
         self.graph = self._build_graph()
 
     def _build_graph(self):
-        def retrieve(state: VerifierState) -> dict:
-            claim = state["claims"][state["current_index"]]
-            return {"passages": self.retriever.retrieve(claim.claim)}
+        def retrieve(state: ClaimState) -> dict:
+            retriever = self.retriever if state["attempt"] == 1 else self.retry_retriever
+            return {"passages": retriever.retrieve(state["claim"].claim)}
 
-        def judge(state: VerifierState) -> dict:
-            claim = state["claims"][state["current_index"]]
-            verdict = self.judge.judge(claim, state["passages"])
-            return {"verdicts": state["verdicts"] + [verdict],
-                    "current_index": state["current_index"] + 1}
+        def judge(state: ClaimState) -> dict:
+            verdict = self.judge.judge(state["claim"], state["passages"])
+            return {"verdict": verdict.model_copy(update={"attempts": state["attempt"]})}
 
-        graph = StateGraph(VerifierState)
+        def widen(state: ClaimState) -> dict:
+            return {"attempt": state["attempt"] + 1}
+
+        def after_judge(state: ClaimState) -> str:
+            retry = (state["verdict"].verdict == "unverifiable"
+                     and self.retry_retriever is not None and state["attempt"] == 1)
+            return "widen" if retry else "end"
+
+        graph = StateGraph(ClaimState)
         graph.add_node("retrieve", retrieve)
         graph.add_node("judge", judge)
+        graph.add_node("widen", widen)
         graph.set_entry_point("retrieve")
         graph.add_edge("retrieve", "judge")
-        graph.add_conditional_edges("judge", should_continue, {"retrieve": "retrieve", "end": END})
+        graph.add_conditional_edges("judge", after_judge, {"widen": "widen", "end": END})
+        graph.add_edge("widen", "retrieve")
         return graph.compile()
 
     def verify(self, claims: list[Claim]) -> Iterator[Verdict]:
-        if not claims:
-            return
-        initial: VerifierState = {"claims": claims, "current_index": 0,
-                                  "passages": [], "verdicts": []}
-        # 2 steps per claim (retrieve + judge): LangGraph's default limit (25
-        # steps) would crash an answer with more than 12 claims.
-        config = {"recursion_limit": 2 * len(claims) + 5}
-        # stream() yields each node's output as soon as it finishes: after each
-        # pass through "judge", the last verdict added is ready.
-        for update in self.graph.stream(initial, config, stream_mode="updates"):
-            if "judge" in update:
-                yield update["judge"]["verdicts"][-1]
+        # One graph run per claim: each verdict is yielded as soon as its claim is done.
+        for claim in claims:
+            final = self.graph.invoke({"claim": claim, "attempt": 1, "passages": [], "verdict": None})
+            yield final["verdict"]
 
 
 # ---------------------------------------------------------------------------

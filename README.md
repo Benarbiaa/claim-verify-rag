@@ -88,9 +88,11 @@ question ─► per-document retrieval ─► grounded draft ─► atomic claim
               gets top-k slots)                                            citation)
 ```
 
-The verification runs as a LangGraph loop over the claims: the steps are fixed, the LLMs write
-and judge. A truly agentic step, where the judge decides to search again for counter-evidence
-when a conflict may be hidden deeper in a paper (the miss above), is the next planned feature.
+The verification runs a LangGraph graph per claim: retrieve, then judge. When the verdict is
+`unverifiable` and a wider `retry_retriever` is set in `config.yaml`, the claim is searched and
+judged once more (off by default until measured on the evaluation set). A step where the judge
+searches again for counter-evidence when a conflict may be hidden deeper in a paper (the miss
+above) is still planned.
 
 **Stack:** PostgreSQL + pgvector · `BAAI/bge-base-en-v1.5` (local embeddings) + BM25 (hybrid search) + `bge-reranker-base` · LangGraph ·
 any OpenAI-compatible LLM. Every stage is chosen and tuned in [`config.yaml`](config.yaml):
@@ -148,7 +150,7 @@ Full titles: [`data/info/SOURCES.md`](data/info/SOURCES.md).
 │       ├── retrieval.py        #     hybrid search + reranker, passages for prompts
 │       ├── drafting.py         #     B: grounded draft answer
 │       ├── decomposition.py    #     C: atomic claims
-│       ├── verification.py     #     D: LangGraph verification loop
+│       ├── verification.py     #     D: LangGraph verification, one retry on unverifiable
 │       ├── pipeline.py         #     B→C→D in one run + timed report
 │       └── query_check.py      #     retrieval sanity check (no LLM)
 ├── ui/                     # web UI (React + TypeScript + Vite)
@@ -255,6 +257,7 @@ visual design is described in [`DESIGN.md`](DESIGN.md).
 - [x] Grounded, cited draft answers
 - [x] Atomic claim decomposition
 - [x] Per-claim independent verification (LangGraph)
+- [x] Optional retry of `unverifiable` verdicts with a wider search (off until measured)
 - [x] End-to-end runner with timings and saved reports
 - [x] Modular pipeline: data contracts, one interface per stage, stages built from `config.yaml`
 - [x] The verifier uses a different model family than the drafter

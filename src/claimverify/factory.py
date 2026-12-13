@@ -56,7 +56,7 @@ JUDGES = {
     "llm": lambda llm: LLMJudge(llm),
 }
 VERIFIERS = {
-    "langgraph": lambda retriever, judge: LangGraphVerifier(retriever, judge),
+    "langgraph": lambda retriever, judge, retry_retriever: LangGraphVerifier(retriever, judge, retry_retriever),
 }
 
 
@@ -141,7 +141,11 @@ def build_verifier(settings: Settings, embedder: Embedder, conn,
                    meter: UsageMeter | None = None) -> Verifier:
     cfg = settings.answering.verifier
     retriever = build_retriever(cfg.retriever, embedder, conn, "answering.verifier.retriever")
-    return _pick(VERIFIERS, cfg.type, "answering.verifier")(retriever, build_judge(settings, meter))
+    retry_retriever = (build_retriever(cfg.retry_retriever, embedder, conn,
+                                       "answering.verifier.retry_retriever")
+                       if cfg.retry_retriever else None)
+    return _pick(VERIFIERS, cfg.type, "answering.verifier")(
+        retriever, build_judge(settings, meter), retry_retriever)
 
 
 # ---------------------------------------------------------------------------

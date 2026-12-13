@@ -61,6 +61,13 @@ answering:
         model: BAAI/bge-reranker-base
         candidates: 10
         device: cuda
+    # retry_retriever:           # optional: on "unverifiable", search once more, wider, and judge again
+    #   type: hybrid             # off until measured (wrong-unverifiable rate, new false supported, calls)
+    #   top_k_per_doc: 2         # same passages count: the judge request stays the same size
+    #   rerank:
+    #     model: BAAI/bge-reranker-base
+    #     candidates: 30         # the reranker rereads 3x more candidates per document
+    #     device: cuda
     judge:                       # a different model family from the drafter, on purpose
       type: llm
       provider: groq

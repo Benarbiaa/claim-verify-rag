@@ -244,6 +244,7 @@ classDiagram
     FixedSizeChunker o-- BgeEmbedder : counts tokens with
     LangGraphVerifier o-- Retriever : receives
     LangGraphVerifier o-- Judge : receives
+    LangGraphVerifier o-- Retriever : retry_retriever, optional
 ```
 
 **Injection:** stages *receive* what they need, they never create it.
@@ -264,9 +265,18 @@ flowchart LR
 | **LangGraph state holds only data** | the model, connection and LLM are injected into the nodes, not carried in the state |
 | **Lazy embedder** | building the stages costs nothing; the model loads on first use |
 
-> **About LangGraph:** today the verifier is a straight loop (retrieve → judge per claim), so
-> LangGraph adds structure but makes no decision. The roadmap plans an experiment comparing it
-> with a plain loop and with an agentic loop that re-retrieves when the verdict is `unverifiable`.
+> **About LangGraph:** the verifier runs one graph per claim. Its one decision comes after the
+> judge: an `unverifiable` verdict, when `answering.verifier.retry_retriever` is set, goes back
+> for one wider search and a second judgment.
+>
+> ```
+> retrieve → judge → unverifiable, first attempt, retry_retriever set? ── yes → widen → retrieve
+>                                                                      └─ no ─→ END
+> ```
+>
+> Only `unverifiable` is retried: the other verdicts are conclusions about passages the judge
+> read, and `error` is a broken answer that a new search does not fix. `Verdict.attempts` records
+> 2 for a retried claim.
 
 ---
 

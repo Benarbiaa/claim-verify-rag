@@ -234,3 +234,68 @@ def test_verifier_yields_each_verdict_as_soon_as_it_is_ready():
     assert first.claim_id == "c1"
     assert [claim_id for claim_id, _ in judge.seen] == ["c1"]
     assert [v.claim_id for v in verdicts] == ["c2", "c3"]
+
+
+# --- retry on "unverifiable" ------------------------------------------------------
+
+WIDE_PASSAGE = Passage(filename="b.pdf", source_type="peer_reviewed_paper", chunk_index=7,
+                       text="The proof.", score=0.5)
+
+
+class WideRetriever(FakeRetriever):
+    def retrieve(self, query):
+        self.queries.append(query)
+        return [WIDE_PASSAGE]
+
+
+class ScriptedJudge(FakeJudge):
+    """Answers the given verdicts in order, one per call."""
+
+    def __init__(self, *labels):
+        super().__init__()
+        self.labels = list(labels)
+
+    def judge(self, claim, passages):
+        self.seen.append((claim.id, passages))
+        return Verdict(claim_id=claim.id, claim=claim.claim, verdict=self.labels.pop(0),
+                       justification="fake", verifier="fake", evidence=passages)
+
+
+def test_unverifiable_is_retried_once_with_the_wider_retriever():
+    wide, judge = WideRetriever(), ScriptedJudge("unverifiable", "supported")
+    [verdict] = LangGraphVerifier(FakeRetriever(), judge, wide).verify(claims(1))
+    assert wide.queries == ["claim 1"]  # the claim text again, not the cited source
+    assert judge.seen == [("c1", [PASSAGE]), ("c1", [WIDE_PASSAGE])]
+    assert (verdict.verdict, verdict.attempts, verdict.evidence) == ("supported", 2, [WIDE_PASSAGE])
+
+
+def test_the_retry_happens_at_most_once():
+    judge = ScriptedJudge("unverifiable", "unverifiable")
+    [verdict] = LangGraphVerifier(FakeRetriever(), judge, WideRetriever()).verify(claims(1))
+    assert (verdict.verdict, verdict.attempts, len(judge.seen)) == ("unverifiable", 2, 2)
+
+
+@pytest.mark.parametrize("label", ["supported", "contested", "error"])
+def test_other_verdicts_are_not_retried(label):
+    wide = WideRetriever()
+    judge = ScriptedJudge(label)
+    if label == "contested":  # a contested verdict must cite both sides
+        judge.judge = lambda claim, passages: Verdict(
+            claim_id=claim.id, claim=claim.claim, verdict="contested", justification="fake",
+            verifier="fake", supporting_sources=["a.pdf"], contradicting_sources=["b.pdf"])
+    [verdict] = LangGraphVerifier(FakeRetriever(), judge, wide).verify(claims(1))
+    assert (verdict.verdict, verdict.attempts, wide.queries) == (label, 1, [])
+
+
+def test_without_a_retry_retriever_unverifiable_is_final():
+    judge = ScriptedJudge("unverifiable")
+    [verdict] = LangGraphVerifier(FakeRetriever(), judge).verify(claims(1))
+    assert (verdict.verdict, verdict.attempts, len(judge.seen)) == ("unverifiable", 1, 1)
+
+
+def test_a_retry_on_one_claim_does_not_leak_into_the_next():
+    retriever, wide = FakeRetriever(), WideRetriever()
+    judge = ScriptedJudge("unverifiable", "supported", "supported")
+    verdicts = list(LangGraphVerifier(retriever, judge, wide).verify(claims(2)))
+    assert [(v.claim_id, v.attempts) for v in verdicts] == [("c1", 2), ("c2", 1)]
+    assert (retriever.queries, wide.queries) == (["claim 1", "claim 2"], ["claim 1"])

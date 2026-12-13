@@ -106,6 +106,9 @@ class VerifierSettings(_Strict):
     type: Literal["langgraph"]
     retriever: RetrieverSettings
     judge: LLMStageSettings
+    # Optional: when the verdict is "unverifiable", search once more with this retriever
+    # (wider: more candidates or passages) and judge again. Absent: no retry.
+    retry_retriever: RetrieverSettings | None = None
 
 
 class IndexingSettings(_Strict):

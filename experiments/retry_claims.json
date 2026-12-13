@@ -1,0 +1,4 @@
+{"claims": [
+  {"id": "r04", "claim": "RAG's knowledge source is a Wikipedia dump cut into 100-word passages, about 21 million in total.", "kind": "topic"},
+  {"id": "absent", "claim": "LumberChunker was released under the Apache 2.0 license.", "kind": "topic"}
+]}

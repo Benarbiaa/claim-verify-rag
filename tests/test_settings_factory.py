@@ -137,6 +137,21 @@ def test_without_rerank_the_search_is_used_directly(settings):
     assert isinstance(retriever, HybridRetriever) and retriever.top_k_per_doc == 2
 
 
+def test_no_retry_retriever_by_default(settings):
+    assert build_answering(settings, conn=None).verifier.retry_retriever is None
+
+
+def test_retry_retriever_is_built_when_configured():
+    cfg = raw_config()
+    cfg["answering"]["verifier"]["retry_retriever"] = {
+        "type": "hybrid", "top_k_per_doc": 2,
+        "rerank": {"model": "BAAI/bge-reranker-base", "candidates": 30, "device": "cpu"}}
+    stages = build_answering(Settings.model_validate(cfg), conn=None)
+    wide = stages.verifier.retry_retriever
+    assert isinstance(wide, RerankingRetriever) and isinstance(wide.base, HybridRetriever)
+    assert (wide.base.top_k_per_doc, wide.top_k_per_doc) == (30, 2)
+
+
 def test_fewer_candidates_than_kept_passages_is_refused():
     cfg = raw_config()
     cfg["answering"]["verifier"]["retriever"]["rerank"]["candidates"] = 1

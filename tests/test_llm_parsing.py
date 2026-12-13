@@ -6,7 +6,7 @@ import pytest
 from openai import BadRequestError
 
 from claimverify.answering.decomposition import DECOMPOSITION_SYSTEM_PROMPT, decompose_into_claims
-from claimverify.answering.verification import judge_with_llm, read_claims_file, should_continue
+from claimverify.answering.verification import judge_with_llm, read_claims_file
 from claimverify.contracts import Claim, Draft, Passage, claims_to_verify
 from claimverify.llm import LLM
 from fakes import failing_llm, fake_llm, provider_error
@@ -122,12 +122,6 @@ def test_provider_json_rejection_becomes_error_instead_of_crashing():
 def test_other_provider_errors_are_not_hidden():
     with pytest.raises(BadRequestError):
         judge_with_llm(failing_llm(provider_error("invalid_api_key")), CLAIM, PASSAGES)
-
-
-def test_should_continue_loops_until_claims_exhausted():
-    state = {"claims": [Claim(id="c1", claim="a"), Claim(id="c2", claim="b")], "current_index": 1}
-    assert should_continue(state) == "retrieve"
-    assert should_continue({**state, "current_index": 2}) == "end"
 
 
 def test_json_mode_is_requested_for_structured_steps():

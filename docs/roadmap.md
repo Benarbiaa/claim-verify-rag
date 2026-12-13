@@ -147,13 +147,19 @@ them before building the eval baseline**, or the numbers you report will be skew
   2 LLMs. Report accuracy, latency and tokens.
 - [ ] Deduplicate near-identical claims after decomposition (embedding cosine > ~0.92), and
   measure how much verification time it saves.
-- [ ] **Verifier experiment: plain loop vs. agentic loop.** Today the LangGraph verifier is a
-  straight loop (retrieve → judge per claim), so LangGraph adds complexity without deciding
-  anything. Compare two `Verifier` implementations:
-  `LoopVerifier` (a plain `for` loop, the simple default) and `AgenticVerifier` (LangGraph with
-  a real decision: when the verdict is `unverifiable`, reformulate the query, retrieve again and
-  re-judge, at most 2 tries). Measure wrong-`unverifiable` rate, accuracy and extra API calls.
-  LangGraph checkpointing could also let long evaluation runs resume after a rate-limit stop.
+- [ ] **Verifier: measure the retry on `unverifiable`.** Done: the LangGraph verifier runs one
+  graph per claim and, when `answering.verifier.retry_retriever` is set, retries an
+  `unverifiable` verdict once with a wider search (`experiments/retry_unverifiable.yaml`: 30
+  reranker candidates per document instead of 10, still 2 passages kept, so the judge request
+  keeps its size). Smoke test on 2 hand-picked claims (`experiments/retry_claims.json`): r04,
+  whose proof ranks 11th in the hybrid search, went `unverifiable` → `supported`; a claim absent
+  from the corpus stayed `unverifiable`. Left: run the e2e set with and without the retry
+  (wrong-`unverifiable` rate, new false `supported`, extra calls), then choose the default.
+  Most retrieval misses rank 3–5 after reranking (g05, g06.1, r20, r21, r24), so the wider
+  candidate pool does not reach them; a larger `top_k_per_doc` on retry would, but doubles the
+  judge's input, against Qwen's ~7K tokens per minute on the free tier. An LLM query rewrite is
+  the other option. LangGraph checkpointing could also let long evaluation runs resume after a
+  rate-limit stop.
 
 ## P2: robustness and engineering
 
