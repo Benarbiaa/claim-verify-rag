@@ -186,3 +186,19 @@ def test_llms_get_the_providers_retry_settings_and_one_shared_meter(settings):
     judge_llm = stages.verifier.judge.llm
     assert (judge_llm.retry.max_retries, judge_llm.retry.max_wait_seconds) == (6, 60)
     assert stages.drafter.llm.meter is judge_llm.meter is stages.meter
+
+
+def test_each_llm_gets_its_stages_temperature(settings):
+    stages = build_answering(settings, conn=None)
+    assert stages.drafter.llm.temperature == stages.verifier.judge.llm.temperature == 0
+    cfg = raw_config()
+    cfg["answering"]["judge_temperature_typo"] = 1
+    with pytest.raises(ValidationError):
+        Settings.model_validate(cfg)
+    cfg = raw_config()
+    cfg["answering"]["verifier"]["judge"]["temperature"] = -1
+    with pytest.raises(ValidationError):
+        Settings.model_validate(cfg)
+    cfg = raw_config()
+    del cfg["answering"]["drafter"]["temperature"]
+    assert Settings.model_validate(cfg).answering.drafter.temperature is None

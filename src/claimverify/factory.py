@@ -80,7 +80,7 @@ def build_llm(settings: Settings, stage: LLMStageSettings, role: str,
             f"used by {role}). Set it in .env."
         )
     retry = RetryPolicy(provider.max_retries, provider.max_wait_seconds, provider.timeout_seconds)
-    return make_llm(role, stage.model, provider.base_url, api_key, retry, meter)
+    return make_llm(role, stage.model, provider.base_url, api_key, retry, meter, stage.temperature)
 
 
 def build_embedder(settings: Settings) -> Embedder:

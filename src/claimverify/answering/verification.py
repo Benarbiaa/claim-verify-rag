@@ -65,6 +65,12 @@ A source that discusses a different technique, dataset or setting does NOT contr
 contradiction requires incompatible statements about the same thing. For example, a paper that
 proposes a complementary method is not evidence against another paper's result.
 
+A source that states something MORE BROADLY than the claim supports it: "any exercise improves
+sleep" supports "running improves sleep". A weaker, hedged or relative statement is not
+incompatible either: "price matters, but location often matters more" does not contradict "price
+has a large effect on sales". Contradict only when the source makes the claim false: a different
+number, name or date, or the opposite effect.
+
 The source lists must match the verdict: "contradicted" needs at least one contradicting source,
 "contested" needs at least one source on each side.
 

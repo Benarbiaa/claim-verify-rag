@@ -129,9 +129,12 @@ class LLM:
     retry: RetryPolicy = RetryPolicy()
     meter: UsageMeter = field(default_factory=UsageMeter)
     sleep: Callable[[float], None] = time.sleep  # replaceable in tests
+    temperature: float | None = None  # None: the provider's default
 
     def chat(self, messages: list[dict], json_mode: bool = False) -> str:
         kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
+        if self.temperature is not None:
+            kwargs["temperature"] = self.temperature
         start, attempts, waited = time.perf_counter(), 0, 0.0
         while True:
             attempts += 1
@@ -185,9 +188,11 @@ class LLM:
 
 
 def make_llm(role: str, model: str, base_url: str, api_key: str,
-             retry: RetryPolicy | None = None, meter: UsageMeter | None = None) -> LLM:
+             retry: RetryPolicy | None = None, meter: UsageMeter | None = None,
+             temperature: float | None = None) -> LLM:
     """Builds an LLM from already-resolved values (used by the factory)."""
     retry = retry or RetryPolicy()
     return LLM(role=role, model=model, base_url=base_url,
                client=_client(base_url, api_key, retry.timeout_seconds),
-               retry=retry, meter=meter if meter is not None else UsageMeter())
+               retry=retry, meter=meter if meter is not None else UsageMeter(),
+               temperature=temperature)

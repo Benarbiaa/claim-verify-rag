@@ -46,10 +46,12 @@ answering:
     type: llm
     provider: groq
     model: openai/gpt-oss-120b
+    temperature: 0               # repeatable runs: same draft for the same passages
   decomposer:
     type: llm
     provider: groq
     model: openai/gpt-oss-120b
+    temperature: 0               # repeatable runs: same claims for the same draft
   verifier:
     type: langgraph
     retriever:                   # its own retriever: can differ from the drafter's
@@ -63,3 +65,4 @@ answering:
       type: llm
       provider: groq
       model: qwen/qwen3.8-27b
+      temperature: 0             # repeatable verdicts: measurements compare settings, not chance

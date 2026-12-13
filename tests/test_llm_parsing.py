@@ -8,6 +8,7 @@ from openai import BadRequestError
 from claimverify.answering.decomposition import DECOMPOSITION_SYSTEM_PROMPT, decompose_into_claims
 from claimverify.answering.verification import judge_with_llm, read_claims_file, should_continue
 from claimverify.contracts import Claim, Draft, Passage, claims_to_verify
+from claimverify.llm import LLM
 from fakes import failing_llm, fake_llm, provider_error
 
 DRAFT = Draft(question="Q?", text="RAG was introduced in 2020.", passages=[])
@@ -145,3 +146,20 @@ def test_a_claims_file_is_read_in_both_formats(tmp_path, content):
     path = tmp_path / "claims.json"
     path.write_text(json.dumps(content), encoding="utf-8")
     assert read_claims_file(str(path)) == [Claim(id="c1", claim="A")]
+
+
+def test_the_temperature_is_sent_only_when_set():
+    llm = fake_llm('{"claims": []}')
+    llm.chat([{"role": "user", "content": "x"}])
+    assert "temperature" not in llm.client.calls[-1]
+    cold = LLM(**{**llm.__dict__, "temperature": 0})
+    cold.chat([{"role": "user", "content": "x"}])
+    assert cold.client.calls[-1]["temperature"] == 0
+
+
+def test_the_judge_prompt_says_a_broader_statement_supports_and_avoids_the_evaluation_topic():
+    from claimverify.answering.verification import VERDICT_SYSTEM_PROMPT
+    rule = VERDICT_SYSTEM_PROMPT.split("MORE BROADLY")[1].split("Respond ONLY")[0]
+    assert "supports" in rule and "Contradict only when the source makes the claim false" in rule
+    # the examples must not be about chunking: q06's false contradiction is the test case
+    assert "chunk" not in rule.lower()

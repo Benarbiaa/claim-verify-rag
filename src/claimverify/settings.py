@@ -58,6 +58,9 @@ class LLMStageSettings(_Strict):
     type: Literal["llm"]
     provider: str
     model: str
+    # None: the provider's default. 0: the same answer for the same prompt as far as the
+    # provider allows (repeatable runs, comparable measurements); not a guarantee.
+    temperature: float | None = Field(default=None, ge=0, le=2)
 
 
 class EmbeddingSettings(_Strict):
