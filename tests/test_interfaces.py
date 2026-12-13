@@ -275,7 +275,7 @@ def test_the_retry_happens_at_most_once():
     assert (verdict.verdict, verdict.attempts, len(judge.seen)) == ("unverifiable", 2, 2)
 
 
-@pytest.mark.parametrize("label", ["supported", "contested", "error"])
+@pytest.mark.parametrize("label", ["supported", "contested"])
 def test_other_verdicts_are_not_retried(label):
     wide = WideRetriever()
     judge = ScriptedJudge(label)
@@ -299,3 +299,140 @@ def test_a_retry_on_one_claim_does_not_leak_into_the_next():
     verdicts = list(LangGraphVerifier(retriever, judge, wide).verify(claims(2)))
     assert [(v.claim_id, v.attempts) for v in verdicts] == [("c1", 2), ("c2", 1)]
     assert (retriever.queries, wide.queries) == (["claim 1", "claim 2"], ["claim 1"])
+
+
+# --- second judgment on "error" ----------------------------------------------------
+
+def test_an_error_is_judged_again_on_the_same_passages():
+    retriever, wide, judge = FakeRetriever(), WideRetriever(), ScriptedJudge("error", "supported")
+    [verdict] = LangGraphVerifier(retriever, judge, wide).verify(claims(1))
+    assert judge.seen == [("c1", [PASSAGE]), ("c1", [PASSAGE])]
+    assert (retriever.queries, wide.queries) == (["claim 1"], [])  # no new search
+    assert (verdict.verdict, verdict.attempts) == ("supported", 1)
+
+
+def test_an_error_is_judged_again_only_once():
+    judge = ScriptedJudge("error", "error")
+    [verdict] = LangGraphVerifier(FakeRetriever(), judge).verify(claims(1))
+    assert (verdict.verdict, len(judge.seen)) == ("error", 2)
+
+
+def test_an_error_on_the_wider_search_is_judged_again_too():
+    judge = ScriptedJudge("unverifiable", "error", "supported")
+    [verdict] = LangGraphVerifier(FakeRetriever(), judge, WideRetriever()).verify(claims(1))
+    assert judge.seen == [("c1", [PASSAGE]), ("c1", [WIDE_PASSAGE]), ("c1", [WIDE_PASSAGE])]
+    assert (verdict.verdict, verdict.attempts) == ("supported", 2)
+
+
+def test_the_second_judgment_is_per_claim():
+    judge = ScriptedJudge("error", "supported", "error", "supported")
+    verdicts = list(LangGraphVerifier(FakeRetriever(), judge).verify(claims(2)))
+    assert [v.verdict for v in verdicts] == ["supported", "supported"]
+
+
+# --- counter search for the other side ----------------------------------------------
+
+OTHER_PASSAGE = Passage(filename="c.pdf", source_type="peer_reviewed_paper", chunk_index=3,
+                        text="The opposite finding.", score=0.4)
+
+
+class QueryRetriever(FakeRetriever):
+    """PASSAGE for the claim text, OTHER_PASSAGE for any other query (the counter query)."""
+
+    def retrieve(self, query):
+        self.queries.append(query)
+        return [PASSAGE] if query.startswith("claim") else [PASSAGE, OTHER_PASSAGE]
+
+
+class FakeCounterQuery:
+    def __init__(self, query="opposite finding"):
+        self.query, self.seen = query, []
+
+    def write(self, claim, verdict):
+        self.seen.append((claim.id, verdict.verdict))
+        return self.query
+
+
+class SourcedJudge(FakeJudge):
+    """Answers the given (label, supporting, contradicting) in order, one per call."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    def judge(self, claim, passages):
+        self.seen.append((claim.id, passages))
+        label, sup, con = self.answers.pop(0)
+        return Verdict(claim_id=claim.id, claim=claim.claim, verdict=label, justification="fake",
+                       verifier="fake", supporting_sources=sup, contradicting_sources=con,
+                       evidence=passages)
+
+
+def test_a_supported_verdict_is_judged_again_with_the_other_side():
+    retriever, counter = QueryRetriever(), FakeCounterQuery()
+    judge = SourcedJudge(("supported", ["a.pdf"], []), ("contested", ["a.pdf"], ["c.pdf"]))
+    [verdict] = LangGraphVerifier(retriever, judge, counter_query=counter).verify(claims(1))
+    assert counter.seen == [("c1", "supported")]
+    assert retriever.queries == ["claim 1", "opposite finding"]
+    # the cited evidence, then only what the judge had not read
+    assert judge.seen[1] == ("c1", [PASSAGE, OTHER_PASSAGE])
+    assert (verdict.verdict, verdict.counter_query, verdict.attempts) == ("contested", "opposite finding", 1)
+
+
+def test_a_contradicted_verdict_gets_the_counter_search_too():
+    counter = FakeCounterQuery()
+    judge = SourcedJudge(("contradicted", [], ["a.pdf"]), ("contradicted", [], ["a.pdf"]))
+    [verdict] = LangGraphVerifier(QueryRetriever(), judge, counter_query=counter).verify(claims(1))
+    assert counter.seen == [("c1", "contradicted")] and len(judge.seen) == 2
+    assert verdict.counter_query == "opposite finding"
+
+
+def test_only_the_cited_documents_passages_are_kept():
+    # first verdict cites nothing from a.pdf: its passage is dropped, the new search brings it back
+    judge = SourcedJudge(("supported", ["z.pdf"], []), ("supported", ["c.pdf"], []))
+    LangGraphVerifier(QueryRetriever(), judge, counter_query=FakeCounterQuery()).verify(claims(1)).__next__()
+    assert judge.seen[1] == ("c1", [PASSAGE, OTHER_PASSAGE])
+
+
+def test_no_counter_query_keeps_the_verdict():
+    judge = SourcedJudge(("supported", ["a.pdf"], []))
+    [verdict] = LangGraphVerifier(QueryRetriever(), judge, counter_query=FakeCounterQuery(None)).verify(claims(1))
+    assert (verdict.verdict, verdict.counter_query, len(judge.seen)) == ("supported", None, 1)
+
+
+def test_a_counter_search_with_nothing_new_keeps_the_verdict():
+    retriever = FakeRetriever()  # always [PASSAGE]: already read
+    judge = SourcedJudge(("supported", ["a.pdf"], []))
+    [verdict] = LangGraphVerifier(retriever, judge, counter_query=FakeCounterQuery()).verify(claims(1))
+    assert retriever.queries == ["claim 1", "opposite finding"]
+    assert (verdict.verdict, verdict.counter_query, len(judge.seen)) == ("supported", None, 1)
+
+
+@pytest.mark.parametrize("answer", [("contested", ["a.pdf"], ["c.pdf"]), ("unverifiable", [], [])])
+def test_contested_and_unverifiable_get_no_counter_search(answer):
+    counter = FakeCounterQuery()
+    LangGraphVerifier(QueryRetriever(), SourcedJudge(answer), counter_query=counter).verify(claims(1)).__next__()
+    assert counter.seen == []
+
+
+def test_without_a_counter_query_there_is_no_counter_search():
+    retriever = QueryRetriever()
+    list(LangGraphVerifier(retriever, SourcedJudge(("supported", ["a.pdf"], []))).verify(claims(1)))
+    assert retriever.queries == ["claim 1"]
+
+
+def test_the_counter_search_runs_once_per_claim():
+    counter = FakeCounterQuery()
+    judge = SourcedJudge(("supported", ["a.pdf"], []), ("supported", ["a.pdf"], []),
+                         ("supported", ["a.pdf"], []), ("supported", ["a.pdf"], []))
+    verdicts = list(LangGraphVerifier(QueryRetriever(), judge, counter_query=counter).verify(claims(2)))
+    assert counter.seen == [("c1", "supported"), ("c2", "supported")] and len(judge.seen) == 4
+    assert [v.counter_query for v in verdicts] == ["opposite finding", "opposite finding"]
+
+
+def test_the_counter_search_follows_a_successful_retry():
+    counter = FakeCounterQuery()
+    judge = SourcedJudge(("unverifiable", [], []), ("supported", ["b.pdf"], []), ("supported", ["b.pdf"], []))
+    [verdict] = LangGraphVerifier(QueryRetriever(), judge, WideRetriever(), counter).verify(claims(1))
+    assert judge.seen[2] == ("c1", [WIDE_PASSAGE, PASSAGE, OTHER_PASSAGE])
+    assert (verdict.attempts, verdict.counter_query) == (2, "opposite finding")

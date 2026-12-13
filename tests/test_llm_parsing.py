@@ -157,3 +157,65 @@ def test_the_judge_prompt_says_a_broader_statement_supports_and_avoids_the_evalu
     assert "supports" in rule and "Contradict only when the source makes the claim false" in rule
     # the examples must not be about chunking: q06's false contradiction is the test case
     assert "chunk" not in rule.lower()
+
+
+# --- the counter query ---------------------------------------------------------------
+
+def _supported(claim):
+    from claimverify.contracts import Verdict
+    return Verdict(claim_id=claim.id, claim=claim.claim, verdict="supported",
+                   justification="a.pdf says so", verifier="fake")
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ('{"query": "  evening caffeine shortens sleep  "}', "evening caffeine shortens sleep"),
+    ('{"query": ""}', None),
+    ('{"other": "x"}', None),
+    ('["a list"]', None),
+    ("not json", None),
+    ("", None),
+])
+def test_counter_query_parsing(raw, expected):
+    from claimverify.answering.verification import counter_query_with_llm
+    claim = Claim(id="c1", claim="Coffee has no effect on sleep.")
+    llm = fake_llm(raw)
+    assert counter_query_with_llm(llm, claim, _supported(claim)) == expected
+    message = llm.client.calls[0]["messages"][1]["content"]
+    assert "Coffee has no effect on sleep." in message and "Side to search for: against" in message
+    assert "a.pdf says so" not in message  # the justification would steer it to the source already read
+
+
+def test_a_contradicted_verdict_searches_for_the_claims_side():
+    from claimverify.answering.verification import counter_query_with_llm
+    from claimverify.contracts import Verdict
+    claim = Claim(id="c1", claim="X")
+    verdict = Verdict(claim_id="c1", claim="X", verdict="contradicted", justification="j",
+                      verifier="fake", contradicting_sources=["a.pdf"])
+    llm = fake_llm('{"query": "q"}')
+    assert counter_query_with_llm(llm, claim, verdict) == "q"
+    assert "Side to search for: for" in llm.client.calls[0]["messages"][1]["content"]
+
+
+def test_no_counter_query_for_a_verdict_without_another_side():
+    from claimverify.answering.verification import counter_query_with_llm
+    from claimverify.contracts import Verdict
+    claim = Claim(id="c1", claim="X")
+    verdict = Verdict(claim_id="c1", claim="X", verdict="unverifiable", justification="j", verifier="fake")
+    llm = fake_llm('{"query": "q"}')
+    assert counter_query_with_llm(llm, claim, verdict) is None and llm.client.calls == []
+
+
+def test_the_counter_query_prompt_avoids_the_evaluation_topic():
+    from claimverify.answering.verification import COUNTER_QUERY_SYSTEM_PROMPT
+    # its examples must not hold an answer of the gold set (all about chunking and RAG)
+    assert "chunk" not in COUNTER_QUERY_SYSTEM_PROMPT.lower()
+    assert "retriev" not in COUNTER_QUERY_SYSTEM_PROMPT.lower()
+
+
+def test_counter_query_rejected_json_gives_none_and_other_errors_are_raised():
+    from claimverify.answering.verification import counter_query_with_llm
+    claim = Claim(id="c1", claim="X")
+    assert counter_query_with_llm(failing_llm(provider_error("json_validate_failed")),
+                                  claim, _supported(claim)) is None
+    with pytest.raises(BadRequestError):
+        counter_query_with_llm(failing_llm(provider_error("model_not_found")), claim, _supported(claim))

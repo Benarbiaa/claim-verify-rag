@@ -109,6 +109,9 @@ class VerifierSettings(_Strict):
     # Optional: when the verdict is "unverifiable", search once more with this retriever
     # (wider: more candidates or passages) and judge again. Absent: no retry.
     retry_retriever: RetrieverSettings | None = None
+    # Optional: after "supported" or "contradicted", this LLM writes a query for the OTHER
+    # side; the judge rereads its evidence plus what the query finds. Absent: no counter search.
+    counter_search: LLMStageSettings | None = None
 
 
 class IndexingSettings(_Strict):
@@ -134,8 +137,9 @@ class Settings(_Strict):
     def _providers_exist(self) -> "Settings":
         a = self.answering
         for stage, cfg in [("drafter", a.drafter), ("decomposer", a.decomposer),
-                           ("verifier.judge", a.verifier.judge)]:
-            if cfg.provider not in self.providers:
+                           ("verifier.judge", a.verifier.judge),
+                           ("verifier.counter_search", a.verifier.counter_search)]:
+            if cfg is not None and cfg.provider not in self.providers:
                 raise ValueError(f"answering.{stage}: unknown provider '{cfg.provider}' "
                                  f"(declared: {sorted(self.providers)})")
         return self

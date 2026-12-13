@@ -1,8 +1,10 @@
 # Roadmap and next steps
 
-Status as of 2026-09-24: steps A–E work end to end (ingest → draft → decompose → verify →
-report). Remaining work, in priority order. **P0 items change retrieval or verdicts, so fix
-them before building the eval baseline**, or the numbers you report will be skewed.
+Status as of 2026-12-13: steps A–G work end to end (ingest → draft → decompose → verify →
+report → web UI), with three evaluations: retrieval 37/44 quotes reach the judge, judge 9/10 on
+the gold claims, end to end 9/10 questions. The verifier's retry and counter-evidence search are
+built but off until measured. Remaining work, in priority order. (P0 items were fixed before the
+eval baseline, since they change retrieval or verdicts.)
 
 ## Done
 
@@ -147,7 +149,7 @@ them before building the eval baseline**, or the numbers you report will be skew
   2 LLMs. Report accuracy, latency and tokens.
 - [ ] Deduplicate near-identical claims after decomposition (embedding cosine > ~0.92), and
   measure how much verification time it saves.
-- [ ] **Verifier: measure the retry on `unverifiable`.** Done: the LangGraph verifier runs one
+- [ ] **Verifier: measure the retry on `unverifiable`.** Built: the LangGraph verifier runs one
   graph per claim and, when `answering.verifier.retry_retriever` is set, retries an
   `unverifiable` verdict once with a wider search (`experiments/retry_unverifiable.yaml`: 30
   reranker candidates per document instead of 10, still 2 passages kept, so the judge request
@@ -160,6 +162,16 @@ them before building the eval baseline**, or the numbers you report will be skew
   judge's input, against Qwen's ~7K tokens per minute on the free tier. An LLM query rewrite is
   the other option. LangGraph checkpointing could also let long evaluation runs resume after a
   rate-limit stop.
+- [ ] **Verifier: measure the counter-evidence search.** Built: with
+  `answering.verifier.counter_search` set, a `supported` or `contradicted` verdict gets an LLM
+  query for the other side, and the judge rereads its cited evidence plus what the query finds
+  (`experiments/counter_evidence.yaml`). Judge eval with it
+  (`eval/results/judge_counter.md`, first version of the counter-query prompt): 9/10 as without
+  it, no false `contested` on the complementary claims, but g06 still `contradicted` (its
+  supporting quote, LumberChunker chunk #8, was not found) for 18 judge calls and 80K tokens
+  (about 1.9× the tokens). The prompt was then fixed to name the side to search and to leave out
+  the justification (queries alone: 8/8 on the right side). Left: rerun the judge eval with the
+  fixed prompt, then the e2e set, before choosing the default.
 
 ## P2: robustness and engineering
 

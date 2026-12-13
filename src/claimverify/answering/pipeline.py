@@ -137,6 +137,8 @@ def build_markdown_report(run_results: list[dict], run_metadata: dict) -> str:
         f"- Draft model: `{run_metadata['models']['draft']}`",
         f"- Decomposition model: `{run_metadata['models']['decompose']}`",
         f"- Verifier model: `{run_metadata['models']['verify']}`",
+        *([f"- Counter-query model: `{run_metadata['models']['counter']}`"]
+          if "counter" in run_metadata["models"] else []),
         f"- Embedding model: `{run_metadata['embedding_model']}`",
         f"- Draft retrieval: top-{run_metadata['draft_top_k_per_doc']} per document",
         f"- Verification retrieval: top-{run_metadata['verify_top_k_per_doc']} per document",
@@ -233,6 +235,8 @@ def main():
         "decompose": describe_llm_stage(settings, a.decomposer),
         "verify": describe_llm_stage(settings, a.verifier.judge),
     }
+    if a.verifier.counter_search:
+        models["counter"] = describe_llm_stage(settings, a.verifier.counter_search)
     for role, desc in models.items():
         print(f"LLM {role:<9}: {desc}")
 

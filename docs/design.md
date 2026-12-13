@@ -102,6 +102,7 @@ classDiagram
         +id
         +claim
         +cited_source?
+        +kind: topic | meta
     }
     class Verdict {
         +claim_id
@@ -113,6 +114,8 @@ classDiagram
         +original_cited_source?
         +verifier
         +evidence
+        +attempts
+        +counter_query?
     }
     Document --> Chunk : Chunker
     Chunk --> Passage : Retriever (from the DB)
@@ -220,6 +223,10 @@ classDiagram
         <<Protocol>>
         +judge(claim, passages) Verdict
     }
+    class CounterQuery {
+        <<Protocol>>
+        +write(claim, verdict) str
+    }
     class Verifier {
         <<Protocol>>
         +verify(claims) Iterator~Verdict~
@@ -236,6 +243,7 @@ classDiagram
     Drafter <|.. LLMDrafter
     Decomposer <|.. LLMDecomposer
     Judge <|.. LLMJudge
+    CounterQuery <|.. LLMCounterQuery
     Verifier <|.. LangGraphVerifier
 
     PgvectorRetriever o-- Embedder : receives
@@ -245,6 +253,7 @@ classDiagram
     LangGraphVerifier o-- Retriever : receives
     LangGraphVerifier o-- Judge : receives
     LangGraphVerifier o-- Retriever : retry_retriever, optional
+    LangGraphVerifier o-- CounterQuery : optional
 ```
 
 **Injection:** stages *receive* what they need, they never create it.
@@ -265,18 +274,25 @@ flowchart LR
 | **LangGraph state holds only data** | the model, connection and LLM are injected into the nodes, not carried in the state |
 | **Lazy embedder** | building the stages costs nothing; the model loads on first use |
 
-> **About LangGraph:** the verifier runs one graph per claim. Its one decision comes after the
-> judge: an `unverifiable` verdict, when `answering.verifier.retry_retriever` is set, goes back
-> for one wider search and a second judgment.
+> **About LangGraph:** the verifier runs one graph per claim. Its decisions come after the
+> judge, and each second look runs at most once per claim:
 >
 > ```
-> retrieve → judge → unverifiable, first attempt, retry_retriever set? ── yes → widen → retrieve
->                                                                      └─ no ─→ END
+> retrieve → judge → error, not rejudged yet?                        → rejudge → judge
+>                  → unverifiable, first attempt, retry_retriever set? → widen → retrieve
+>                  → supported / contradicted, counter_search set?    → counter → judge
+>                                                                         (END if nothing new)
+>                  → otherwise                                        → END
 > ```
 >
-> Only `unverifiable` is retried: the other verdicts are conclusions about passages the judge
-> read, and `error` is a broken answer that a new search does not fix. `Verdict.attempts` records
-> 2 for a retried claim.
+> - `error` is a failure of the judge, so it is judged again on the same passages (always on).
+> - `unverifiable` can come from a search that missed the proof: one wider search
+>   (`answering.verifier.retry_retriever`). `Verdict.attempts` records 2.
+> - `supported` / `contradicted` may hide the other side deeper in a paper: an LLM writes what
+>   that side would say (`answering.verifier.counter_search`), and the judge rereads the passages
+>   of the documents it cited plus what the query finds. A plain negation would not do: embeddings
+>   and BM25 ignore "not". `Verdict.counter_query` records the query when it changed the input.
+> - `contested` already holds both sides and is kept.
 
 ---
 
@@ -308,6 +324,8 @@ answering:   retriever           type: hybrid | pgvector · top_k_per_doc · rer
                retriever         type: hybrid | pgvector · top_k_per_doc · rerank? ← its own retriever
                  rerank          model · candidates · device             ← optional, wraps the search
                judge             type: llm · provider · model
+               retry_retriever   type: hybrid | pgvector · …   ← optional: on "unverifiable", search wider once
+               counter_search    type: llm · provider · model  ← optional: a query for the other side
 ```
 
 **Registries in `factory.py`**
@@ -320,6 +338,7 @@ answering:   retriever           type: hybrid | pgvector · top_k_per_doc · rer
 | embedding | `bge` → `BgeEmbedder` |
 | retriever | `pgvector` → `PgvectorRetriever`, `hybrid` → `HybridRetriever`; with `rerank:`, wrapped in a `RerankingRetriever` |
 | drafter / decomposer / judge | `llm` → `LLMDrafter` / `LLMDecomposer` / `LLMJudge` |
+| counter_search | `llm` → `LLMCounterQuery` |
 | verifier | `langgraph` → `LangGraphVerifier` |
 
 **Adding an implementation** (e.g. an NLI judge): write the class → add its settings model in
@@ -569,7 +588,7 @@ src/claimverify/
 
 ## 11. Tests
 
-116 tests, **no API, no GPU, no database**: fakes replace the LLMs, the retriever, the clock.
+219 tests, **no API, no GPU, no database**: fakes replace the LLMs, the retriever, the clock.
 That is what lets CI (`.github/workflows/ci.yml`) run them on every push with no secret:
 ruff + pytest on Python 3.11 and 3.14, and the UI's `tsc` + `vitest`, which read the committed
 fixture run in `tests/fixtures/runs/`.
@@ -579,7 +598,7 @@ fixture run in `tests/fixtures/runs/`.
 | `test_contracts.py` | labels defined once, source-consistency rules, JSON round trip |
 | `test_cleaning.py` | each repair on small strings, page numbers vs table values, real compounds keep their hyphen, Markdown untouched, the no-content-lost guarantee |
 | `test_chunking.py` | token windows (fake tokenizers): size limit, exact overlap, nothing lost, never a cut inside a word, every chunk a slice of the original text, a size above the model's limit refused; chunk ids, an ingest replaces the whole table in one transaction, no storage without embeddings or chunks |
-| `test_interfaces.py` | every implementation satisfies its Protocol and does its job; verdicts arrive one at a time; > 12 claims work |
+| `test_interfaces.py` | every implementation satisfies its Protocol and does its job; verdicts arrive one at a time; > 12 claims work; the verifier's retry, rejudge and counter search |
 | `test_llm_parsing.py` | decomposition validation; each of the 9 unusable-judge cases becomes `error`; provider JSON rejection doesn't crash |
 | `test_llm_retries.py` | 429 waits as asked, 5xx backs off, 413 and daily limits stop, usage accounting |
 | `test_settings_factory.py` | real `config.yaml` loads, typos rejected, factory builds the right classes, judge ≠ drafter model, keys per provider, shared meter |
@@ -626,7 +645,7 @@ gave identical results.
 | **The limit is read from the model** | `BgeEmbedder.max_tokens` | `max_seq_length` minus `[CLS]`/`[SEP]` = 510; a method, not an attribute, so building the stages never loads the model |
 | **One shared embedder** | `build_answering` | questions and claims must be embedded like the chunks |
 | **Each provider gets only its own key** | `api_key_env` | the Groq key is never sent to Gemini |
-| **LangGraph step limit raised** | `LangGraphVerifier.verify` | the default (25 steps) crashed answers with more than 12 claims |
+| **One LangGraph run per claim** | `LangGraphVerifier.verify` | each run takes a few steps, so the default limit (25) is never reached; one graph over all claims crashed answers with more than 12 claims |
 | **One reranker model per process** | `factory._reranker` (cached) | the drafter's and the judge's retrievers, and successive UI runs, share one 1.1 GB model, loaded on first use |
 | **Exact vector search, no index** | `setup_db` | a few ms at this size; an IVFFlat index built on an empty table dropped whole documents from per-document search |
 | **Ingest replaces the whole table, in one transaction** | `replace_chunks` | no leftover rows from a removed or renamed file, or from the old chunking; a failed ingest leaves the old table intact |

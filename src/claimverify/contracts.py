@@ -120,6 +120,8 @@ class Verdict(BaseModel):
     verifier: str  # which implementation judged (e.g. "llm_judge:qwen/qwen3.8-27b")
     evidence: list[Passage] = []  # the passages the judge read for this verdict
     attempts: int = 1  # searches made for this verdict: 2 = retried after "unverifiable"
+    # the query that searched for the other side, when it changed what the judge read
+    counter_query: str | None = None
 
     @model_validator(mode="after")
     def _sources_match_the_verdict(self) -> "Verdict":

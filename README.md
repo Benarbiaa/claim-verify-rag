@@ -44,14 +44,17 @@ proven by an exact quote ([`eval/results/judge.md`](eval/results/judge.md)):
 |---|---|
 | Finding from one paper (supported) | 2/2 |
 | One detail changed: a number, a source (contradicted) | 2/2 |
-| Real disagreement between two papers (contested) | 1/1 |
+| Real disagreement between two papers (contested) | 0/1 |
 | Related statement that must not be read as a contradiction (supported) | 3/3 |
 | Fact the corpus never discusses (unverifiable) | 2/2 |
 
-**10/10, after a label review: 9/10 on the original labels.** One claim labelled `contested` was a
-scope difference, not a conflict: Vectara's introduction says chunking has "a crucial effect", its
-conclusion that the impact of chunking *strategy* was "often overshadowed" by the embedding model.
-The label was changed after the run, so the judge did not improve, the label did
+**9/10** (latest run: temperature 0, with the judge's broader-statement rule). The miss is the
+conflict claim g06, judged `contradicted` instead of `contested`: the passage that supports it was
+not among those the judge read (a retrieval failure). An earlier run scored 10/10 on the reviewed
+labels; that score included a label change: one claim labelled `contested` was a scope difference,
+not a conflict (Vectara's introduction says chunking has "a crucial effect", its conclusion that
+the impact of chunking *strategy* was "often overshadowed" by the embedding model). The label was
+changed after the run, so the judge did not improve, the label did
 ([`eval/label_reviews.md`](eval/label_reviews.md)). The review also found that the corpus holds
 no clean contradiction: `contested` rests on one claim, a general claim tested on different
 methods by the two papers.
@@ -88,11 +91,13 @@ question ─► per-document retrieval ─► grounded draft ─► atomic claim
               gets top-k slots)                                            citation)
 ```
 
-The verification runs a LangGraph graph per claim: retrieve, then judge. When the verdict is
-`unverifiable` and a wider `retry_retriever` is set in `config.yaml`, the claim is searched and
-judged once more (off by default until measured on the evaluation set). A step where the judge
-searches again for counter-evidence when a conflict may be hidden deeper in a paper (the miss
-above) is still planned.
+The verification runs a LangGraph graph per claim: retrieve, then judge, with up to three
+second looks, each at most once per claim. An unusable judge answer (`error`) is judged again on
+the same passages. Two more are set in `config.yaml` and off by default until measured on the
+evaluation set: an `unverifiable` verdict searched again with a wider `retry_retriever`, and a
+`counter_search`, where an LLM writes what the other side of a `supported` or `contradicted`
+verdict would say, so that a conflict hidden deeper in a paper (the miss above) can come out
+`contested`.
 
 **Stack:** PostgreSQL + pgvector · `BAAI/bge-base-en-v1.5` (local embeddings) + BM25 (hybrid search) + `bge-reranker-base` · LangGraph ·
 any OpenAI-compatible LLM. Every stage is chosen and tuned in [`config.yaml`](config.yaml):
@@ -150,7 +155,7 @@ Full titles: [`data/info/SOURCES.md`](data/info/SOURCES.md).
 │       ├── retrieval.py        #     hybrid search + reranker, passages for prompts
 │       ├── drafting.py         #     B: grounded draft answer
 │       ├── decomposition.py    #     C: atomic claims
-│       ├── verification.py     #     D: LangGraph verification, one retry on unverifiable
+│       ├── verification.py     #     D: LangGraph verification: retry, rejudge, counter search
 │       ├── pipeline.py         #     B→C→D in one run + timed report
 │       └── query_check.py      #     retrieval sanity check (no LLM)
 ├── ui/                     # web UI (React + TypeScript + Vite)
@@ -258,14 +263,16 @@ visual design is described in [`DESIGN.md`](DESIGN.md).
 - [x] Atomic claim decomposition
 - [x] Per-claim independent verification (LangGraph)
 - [x] Optional retry of `unverifiable` verdicts with a wider search (off until measured)
+- [x] An `error` verdict is judged a second time
+- [x] Optional counter-evidence search after `supported` / `contradicted` (off until measured)
 - [x] End-to-end runner with timings and saved reports
 - [x] Modular pipeline: data contracts, one interface per stage, stages built from `config.yaml`
 - [x] The verifier uses a different model family than the drafter
 - [x] Retrieval correctness fixes (exact search, ingest replaces the table, PDF cleanup, token-aware chunking)
 - [x] Retrieval measured and improved: hybrid search (meaning + BM25) and a cross-encoder reranker
 - [x] **Step F, claim level:** gold set, retrieval and judge evaluations (results above)
-- [ ] **Step F, end to end:** a question-level set (draft → claims → verdicts)
-- [ ] Agentic verification: search again for counter-evidence when a conflict may be hidden
+- [x] **Step F, end to end:** a question-level set (draft → claims → verdicts), 9/10 (results above)
+- [ ] Measure the retry and the counter-evidence search on the end-to-end set, then choose their defaults
 - [x] **Step G:** web UI (replay, live runs, indexing view)
 - [ ] Technical report
 
@@ -283,6 +290,7 @@ Details and priorities: [`docs/roadmap.md`](docs/roadmap.md).
 - `top_k_per_doc=2` keeps requests under Groq's free-tier tokens-per-minute cap; `3` was measured
   and brings one more proof for 45 % more tokens per verdict.
 - The reranker adds about 2.6 s per claim on a GPU.
-- Verification cost is linear in the number of claims: one retrieval and one LLM call each.
+- Verification cost is linear in the number of claims: one retrieval and one judge call each by
+  default; with every option on, up to 4 judge calls, 1 counter query and 3 retrievals.
 - The pipeline is pinned to English to match the corpus and the embedder. French claims
   silently and severely degraded retrieval.

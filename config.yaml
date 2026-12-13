@@ -68,6 +68,11 @@ answering:
     #     model: BAAI/bge-reranker-base
     #     candidates: 30         # the reranker rereads 3x more candidates per document
     #     device: cuda
+    # counter_search:            # optional: after supported/contradicted, this LLM writes a query for the
+    #   type: llm                #   OTHER side; the judge rereads its evidence + what that query finds
+    #   provider: groq           # off until measured (judge eval: g06, false contested); up to 2 more
+    #   model: qwen/qwen3.8-27b  #   calls per supported/contradicted claim
+    #   temperature: 0
     judge:                       # a different model family from the drafter, on purpose
       type: llm
       provider: groq

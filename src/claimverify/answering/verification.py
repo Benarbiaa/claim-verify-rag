@@ -12,8 +12,11 @@ For each atomic claim (the output of step C):
 
 The Verifier receives its Retriever and its Judge (see the Interfaces
 section); the current implementation runs a LangGraph graph per claim:
-retrieve -> judge, and, when the verdict is "unverifiable" and a wider
-retry_retriever is configured, one more retrieve -> judge with it.
+retrieve -> judge; an "error" verdict is judged once more on the same
+passages; when the verdict is "unverifiable" and a wider retry_retriever
+is configured, one more retrieve -> judge with it; and, when a counter
+query is configured, a "supported" or "contradicted" verdict is judged
+again with what a search for the other side finds.
 
 Usage:
     # 1) Split an answer into claims (step C) and save them as JSON:
@@ -159,6 +162,71 @@ cited by the claim):
     )
 
 
+COUNTER_QUERY_SYSTEM_PROMPT = """You write ONE search query for a fact-checker who must look for
+evidence on a given side of a claim. The user message gives the claim and the side to search for.
+
+- Side "against": a statement a source would make if it DISAGREED with the claim: the opposite
+  result, a different number, a failure case or a limit.
+- Side "for": the claim's finding again, as a source would report it, in other words and in the
+  field's technical vocabulary.
+
+Rules:
+- Write a finding with a direction ("X outperforms Y", "X reduces Z"), not a topic, not a list of
+  keywords, not a question.
+- Never just add "not" or "no" to the claim: search engines ignore negation, so the query would
+  find the same passages again.
+- Search only for the side asked: for side "for", never write what contradicts the claim.
+
+Examples:
+Claim: "Evening coffee has no effect on sleep."   Side: against
+{"query": "evening caffeine intake shortens total sleep time"}
+Claim: "Evening coffee shortens sleep."   Side: for
+{"query": "caffeine consumed before bedtime reduces sleep duration"}
+
+Respond ONLY with a valid JSON object, no text before or after: {"query": "..."}
+"""
+
+# The side the counter search looks for: the one the verdict did not find.
+COUNTER_SIDE = {
+    "supported": "against (the judge found the claim supported: look for a source that disagrees)",
+    "contradicted": "for (the judge found the claim contradicted: look for a source that agrees)",
+}
+
+
+def counter_query_with_llm(llm: LLM, claim: Claim, verdict: Verdict) -> str | None:
+    """Asks the LLM for a query that finds the other side of the verdict.
+
+    Only the claim and the side are sent, not the judge's justification:
+    with it, the LLM tends to restate the source the judge already read.
+    None when the answer is unusable (invalid JSON, empty query, JSON
+    rejected by the provider) or the verdict has no other side to search:
+    the counter search is then skipped and the verdict kept. Other errors
+    are raised.
+    """
+    side = COUNTER_SIDE.get(verdict.verdict)
+    if side is None:
+        return None
+    user_message = f'''Claim: "{claim.claim}"
+Side to search for: {side}
+'''
+    try:
+        raw_text = llm.chat(
+            [
+                {"role": "system", "content": COUNTER_QUERY_SYSTEM_PROMPT},
+                {"role": "user", "content": user_message},
+            ],
+            json_mode=True,
+        ) or ""
+        query = json.loads(raw_text).get("query")
+    except BadRequestError as e:
+        if "json_validate_failed" not in str(e):
+            raise
+        return None
+    except (json.JSONDecodeError, AttributeError):  # AttributeError: the JSON is not an object
+        return None
+    return query.strip() if isinstance(query, str) and query.strip() else None
+
+
 # ---------------------------------------------------------------------------
 # The Judge and Verifier interfaces, and their implementations
 # ---------------------------------------------------------------------------
@@ -184,6 +252,23 @@ class LLMJudge:
 
 
 @runtime_checkable
+class CounterQuery(Protocol):
+    """Interface: writes a search query for the other side of a verdict (None: no query)."""
+
+    def write(self, claim: Claim, verdict: Verdict) -> str | None: ...
+
+
+class LLMCounterQuery:
+    """Implementation: an LLM (role "counter" of llm.py) with COUNTER_QUERY_SYSTEM_PROMPT."""
+
+    def __init__(self, llm: LLM):
+        self.llm = llm
+
+    def write(self, claim: Claim, verdict: Verdict) -> str | None:
+        return counter_query_with_llm(self.llm, claim, verdict)
+
+
+@runtime_checkable
 class Verifier(Protocol):
     """Interface: gives a verdict for each claim."""
 
@@ -198,25 +283,43 @@ class ClaimState(TypedDict):
     attempt: int                 # 1 = first search, 2 = the retry with the wider retriever
     passages: list[Passage]      # passages of the current attempt
     verdict: Verdict | None      # verdict of the current attempt
+    rejudged: bool               # the judge was already asked again after an "error"
+    countered: bool              # the counter search already ran
+    rejudge_counter: bool        # it found a passage the judge had not read: judge again
+    counter_query: str | None    # its query, recorded in the verdict it changed
 
 
 class LangGraphVerifier:
-    """Implementation: a LangGraph graph per claim, retrieve -> judge, with one
-    retry (widen -> retrieve -> judge) when the verdict is "unverifiable" and a
-    retry_retriever is given.
+    """Implementation: a LangGraph graph per claim, retrieve -> judge, with three
+    kinds of second look (each at most once per claim):
 
-        retrieve -> judge -> unverifiable and not retried yet? -- yes --> widen -> retrieve
-                                                                -- no ---> END
+        retrieve -> judge -> error, not rejudged yet?             -- yes --> rejudge -> judge
+                          -> unverifiable, first attempt, wider
+                             retry_retriever given?               -- yes --> widen -> retrieve
+                          -> supported or contradicted, not
+                             countered yet, counter_query given?  -- yes --> counter -> judge
+                                                                             (or END: no new passage)
+                          -> otherwise                            ---------> END
 
-    The retry targets wrong "unverifiable" verdicts caused by retrieval (the
-    proof was in the corpus but not among the passages). The other verdicts
-    are a conclusion about passages the judge did read: they are kept."""
+    - "error" (unusable judge answer): the judge is asked again on the SAME
+      passages, once per claim. It is a failure of the judge, not a
+      conclusion about the sources, and a new answer often fixes it.
+    - "unverifiable": one more search with the wider retriever, then a new
+      judgment. It targets wrong "unverifiable" verdicts caused by retrieval
+      (the proof was in the corpus but not among the passages).
+    - "supported" / "contradicted": a counter query (an LLM writes what the
+      OTHER side would say) is searched, and the judge rereads the passages
+      of the documents it cited plus what that query found. A conflict that
+      the first search missed can then come out "contested".
+    "contested" is kept: it already holds both sides."""
 
     def __init__(self, retriever: Retriever, judge: Judge,
-                 retry_retriever: Retriever | None = None):
+                 retry_retriever: Retriever | None = None,
+                 counter_query: CounterQuery | None = None):
         self.retriever = retriever
         self.judge = judge
         self.retry_retriever = retry_retriever
+        self.counter_query = counter_query
         self.graph = self._build_graph()
 
     def _build_graph(self):
@@ -226,30 +329,67 @@ class LangGraphVerifier:
 
         def judge(state: ClaimState) -> dict:
             verdict = self.judge.judge(state["claim"], state["passages"])
-            return {"verdict": verdict.model_copy(update={"attempts": state["attempt"]})}
+            return {"verdict": verdict.model_copy(update={"attempts": state["attempt"],
+                                                          "counter_query": state["counter_query"]})}
 
         def widen(state: ClaimState) -> dict:
             return {"attempt": state["attempt"] + 1}
 
+        def rejudge(state: ClaimState) -> dict:
+            return {"rejudged": True}
+
+        def counter(state: ClaimState) -> dict:
+            verdict = state["verdict"]
+            query = self.counter_query.write(state["claim"], verdict)
+            if not query:
+                return {"countered": True, "rejudge_counter": False}
+            # the evidence of the first verdict (its cited documents), then the other side
+            cited = set(verdict.supporting_sources) | set(verdict.contradicting_sources)
+            kept = [p for p in state["passages"] if p.filename in cited]
+            seen = {(p.filename, p.chunk_index) for p in kept}
+            new = [p for p in self.retriever.retrieve(query) if (p.filename, p.chunk_index) not in seen]
+            if not any(p not in state["passages"] for p in new):
+                # nothing the judge has not read already: the verdict stands
+                return {"countered": True, "rejudge_counter": False}
+            return {"countered": True, "rejudge_counter": True, "counter_query": query,
+                    "passages": kept + new}
+
+        def after_counter(state: ClaimState) -> str:
+            return "judge" if state["rejudge_counter"] else "end"
+
         def after_judge(state: ClaimState) -> str:
-            retry = (state["verdict"].verdict == "unverifiable"
-                     and self.retry_retriever is not None and state["attempt"] == 1)
-            return "widen" if retry else "end"
+            label = state["verdict"].verdict
+            if label == "error" and not state["rejudged"]:
+                return "rejudge"
+            if state["countered"]:
+                return "end"  # the verdict already accounts for the other side
+            if label == "unverifiable" and self.retry_retriever is not None and state["attempt"] == 1:
+                return "widen"
+            if label in ("supported", "contradicted") and self.counter_query is not None:
+                return "counter"
+            return "end"
 
         graph = StateGraph(ClaimState)
         graph.add_node("retrieve", retrieve)
         graph.add_node("judge", judge)
         graph.add_node("widen", widen)
+        graph.add_node("rejudge", rejudge)
+        graph.add_node("counter", counter)
         graph.set_entry_point("retrieve")
         graph.add_edge("retrieve", "judge")
-        graph.add_conditional_edges("judge", after_judge, {"widen": "widen", "end": END})
+        graph.add_conditional_edges("judge", after_judge, {"rejudge": "rejudge", "widen": "widen",
+                                                           "counter": "counter", "end": END})
+        graph.add_edge("rejudge", "judge")
+        graph.add_conditional_edges("counter", after_counter, {"judge": "judge", "end": END})
         graph.add_edge("widen", "retrieve")
         return graph.compile()
 
     def verify(self, claims: list[Claim]) -> Iterator[Verdict]:
         # One graph run per claim: each verdict is yielded as soon as its claim is done.
         for claim in claims:
-            final = self.graph.invoke({"claim": claim, "attempt": 1, "passages": [], "verdict": None})
+            final = self.graph.invoke({"claim": claim, "attempt": 1, "passages": [], "verdict": None,
+                                       "rejudged": False, "countered": False,
+                                       "rejudge_counter": False, "counter_query": None})
             yield final["verdict"]
 
 

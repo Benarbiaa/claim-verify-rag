@@ -17,7 +17,14 @@ from functools import cache
 from claimverify.answering.decomposition import Decomposer, LLMDecomposer
 from claimverify.answering.drafting import Drafter, LLMDrafter
 from claimverify.answering.retrieval import HybridRetriever, PgvectorRetriever, RerankingRetriever, Retriever
-from claimverify.answering.verification import Judge, LangGraphVerifier, LLMJudge, Verifier
+from claimverify.answering.verification import (
+    CounterQuery,
+    Judge,
+    LangGraphVerifier,
+    LLMCounterQuery,
+    LLMJudge,
+    Verifier,
+)
 from claimverify.components.embedding import BgeEmbedder, Embedder
 from claimverify.indexing.chunking import Chunker, FixedSizeChunker, Tokenizer
 from claimverify.indexing.cleaning import Cleaner, MinimalCleaner, NoCleaner
@@ -55,8 +62,12 @@ DECOMPOSERS = {
 JUDGES = {
     "llm": lambda llm: LLMJudge(llm),
 }
+COUNTER_QUERIES = {
+    "llm": lambda llm: LLMCounterQuery(llm),
+}
 VERIFIERS = {
-    "langgraph": lambda retriever, judge, retry_retriever: LangGraphVerifier(retriever, judge, retry_retriever),
+    "langgraph": lambda retriever, judge, retry_retriever, counter_query: LangGraphVerifier(
+        retriever, judge, retry_retriever, counter_query),
 }
 
 
@@ -137,6 +148,14 @@ def build_judge(settings: Settings, meter: UsageMeter | None = None) -> Judge:
         build_llm(settings, cfg, "verify", meter))
 
 
+def build_counter_query(settings: Settings, meter: UsageMeter | None = None) -> CounterQuery | None:
+    cfg = settings.answering.verifier.counter_search
+    if cfg is None:
+        return None
+    return _pick(COUNTER_QUERIES, cfg.type, "answering.verifier.counter_search")(
+        build_llm(settings, cfg, "counter", meter))
+
+
 def build_verifier(settings: Settings, embedder: Embedder, conn,
                    meter: UsageMeter | None = None) -> Verifier:
     cfg = settings.answering.verifier
@@ -145,7 +164,7 @@ def build_verifier(settings: Settings, embedder: Embedder, conn,
                                        "answering.verifier.retry_retriever")
                        if cfg.retry_retriever else None)
     return _pick(VERIFIERS, cfg.type, "answering.verifier")(
-        retriever, build_judge(settings, meter), retry_retriever)
+        retriever, build_judge(settings, meter), retry_retriever, build_counter_query(settings, meter))
 
 
 # ---------------------------------------------------------------------------

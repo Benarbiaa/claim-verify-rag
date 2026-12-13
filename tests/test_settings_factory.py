@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from claimverify.answering.decomposition import LLMDecomposer
 from claimverify.answering.drafting import LLMDrafter
 from claimverify.answering.retrieval import HybridRetriever, RerankingRetriever
-from claimverify.answering.verification import LangGraphVerifier, LLMJudge
+from claimverify.answering.verification import LangGraphVerifier, LLMCounterQuery, LLMJudge
 from claimverify.components.embedding import BgeEmbedder
 from claimverify.factory import build_answering, build_indexing
 from claimverify.indexing.chunking import FixedSizeChunker
@@ -150,6 +150,26 @@ def test_retry_retriever_is_built_when_configured():
     wide = stages.verifier.retry_retriever
     assert isinstance(wide, RerankingRetriever) and isinstance(wide.base, HybridRetriever)
     assert (wide.base.top_k_per_doc, wide.top_k_per_doc) == (30, 2)
+
+
+def test_no_counter_search_by_default(settings):
+    assert build_answering(settings, conn=None).verifier.counter_query is None
+
+
+def test_counter_search_is_built_when_configured():
+    cfg = raw_config()
+    cfg["answering"]["verifier"]["counter_search"] = {
+        "type": "llm", "provider": "groq", "model": "qwen/qwen3.8-27b", "temperature": 0}
+    counter = build_answering(Settings.model_validate(cfg), conn=None).verifier.counter_query
+    assert isinstance(counter, LLMCounterQuery)
+    assert (counter.llm.role, counter.llm.model, counter.llm.temperature) == ("counter", "qwen/qwen3.8-27b", 0)
+
+
+def test_counter_search_with_an_unknown_provider_is_refused():
+    cfg = raw_config()
+    cfg["answering"]["verifier"]["counter_search"] = {"type": "llm", "provider": "nope", "model": "m"}
+    with pytest.raises(ValidationError, match="counter_search"):
+        Settings.model_validate(cfg)
 
 
 def test_fewer_candidates_than_kept_passages_is_refused():
