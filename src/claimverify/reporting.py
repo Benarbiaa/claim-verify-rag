@@ -14,7 +14,7 @@ A UI (or a database) is one more sink, with no change to the orchestrators.
 """
 
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -119,7 +119,7 @@ class Run:
     def __init__(self, pipeline: Pipeline, sinks: list[EventSink] | None = None,
                  runs_dir: Path = RUNS_DIR):
         self.pipeline = pipeline
-        self.run_id = f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{pipeline}"
+        self.run_id = f"{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}_{pipeline}"
         self.dir = runs_dir / self.run_id
         self.dir.mkdir(parents=True, exist_ok=True)
         self.events_path = self.dir / "events.jsonl"

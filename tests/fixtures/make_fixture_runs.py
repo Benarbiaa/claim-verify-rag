@@ -27,7 +27,7 @@ passages must be picked again to match the claims.
 
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,7 +55,7 @@ from fakes import fake_llm
 RUN_ID = "20260101_090000_answering"
 OUT = Path(__file__).parent / "runs" / RUN_ID
 CONFIG_FILE = "experiments/smoke_k1.yaml"
-START = datetime(2026, 1, 1, 9, 0, 0, tzinfo=timezone.utc)
+START = datetime(2026, 1, 1, 9, 0, 0, tzinfo=UTC)
 
 LUMBER = "lumberchunker-emnlp2024.pdf"
 VECTARA = "vectara-semantic-chunking-naacl2025.pdf"

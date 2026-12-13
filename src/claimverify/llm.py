@@ -172,7 +172,7 @@ class LLM:
             self.sleep(wait)
             waited += wait
 
-        usage = getattr(response, "usage", None)  # absent chez certains serveurs locaux
+        usage = getattr(response, "usage", None)  # absent from some local servers
         self.meter.record(CallRecord(
             role=self.role,
             tokens_in=getattr(usage, "prompt_tokens", 0) or 0,

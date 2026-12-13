@@ -7,7 +7,7 @@ name = "claimverify"
 version = "0.1.0"
 description = "A RAG pipeline that decomposes its own answers into atomic claims and fact-checks each one against the full corpus."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"  # the oldest version CI tests (.github/workflows/ci.yml)
 authors = [{ name = "Emir Benarbia" }]
 # Direct dependencies only. requirements.txt keeps the full pinned environment.
 dependencies = [

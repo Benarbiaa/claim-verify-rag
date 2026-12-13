@@ -14,7 +14,7 @@ Every event has a "type" field: an events.jsonl file reads back into
 identical objects (load_events in reporting.py).
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
@@ -42,7 +42,7 @@ class Event(BaseModel):
     """Common fields, filled in by Run.emit (reporting.py)."""
     run_id: str
     pipeline: Pipeline
-    time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    time: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 # --- Both pipelines -----------------------------------------------------------------
