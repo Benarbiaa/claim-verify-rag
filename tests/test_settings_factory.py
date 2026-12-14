@@ -141,7 +141,7 @@ def test_no_retry_retriever_by_default(settings):
     assert build_answering(settings, conn=None).verifier.retry_retriever is None
 
 
-def test_retry_retriever_is_built_when_configured():
+def test_retry_retriever_is_built_when_configured(settings):
     cfg = raw_config()
     cfg["answering"]["verifier"]["retry_retriever"] = {
         "type": "hybrid", "top_k_per_doc": 2,
@@ -156,7 +156,7 @@ def test_no_counter_search_by_default(settings):
     assert build_answering(settings, conn=None).verifier.counter_query is None
 
 
-def test_counter_search_is_built_when_configured():
+def test_counter_search_is_built_when_configured(settings):
     cfg = raw_config()
     cfg["answering"]["verifier"]["counter_search"] = {
         "type": "llm", "provider": "groq", "model": "qwen/qwen3.8-27b", "temperature": 0}
